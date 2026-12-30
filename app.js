@@ -49,6 +49,8 @@ const MAIL_KINDS = {
   warning: ['Nouvel avertissement à lire', 'emp'], leave_answer: ['Réponse à une demande de vacances', 'emp'], contract: ['Contrat de travail à signer', 'emp'],
   message_reply: ['Réponse à un message', 'emp'], news: ['Nouvelle publiée (quand tu coches l’envoi)', 'emp'],
   eval_launch: ['Auto-évaluation annuelle à remplir', 'emp'], eval_remind: ['Rappel d’auto-évaluation', 'emp'], recog: ['Anniversaire de service souligné', 'emp'], onb_remind: ['Rappel de la liste d’accueil', 'emp'],
+  sched_pub: ['Horaire de la semaine publié', 'emp'], unavail_answer: ['Réponse à une non-disponibilité', 'emp'], shift_offer: ['Quart à remplacer (aux collègues libres, toi en copie)', 'emp'], team_msg: ['Message de la direction à l’équipe (quand tu coches l’envoi)', 'emp'],
+  unavail_request: ['Nouvelle demande de non-disponibilité', 'adm'], shift_taken: ['Quart remplacé par une collègue', 'adm'],
   leave_request: ['Nouvelle demande de vacances', 'adm'], accident: ['Accident déclaré par un employé', 'adm'], eval_done: ['Auto-évaluation remise', 'adm'], message_new: ['Nouveau message d’un employé', 'adm'], contract_signed: ['Contrat signé par un employé', 'adm'],
 };
 // Avis par courriel : le site dit seulement quel événement est arrivé; la fonction « notify » vérifie les droits et choisit le destinataire.
@@ -149,21 +151,21 @@ function messageView(title, text) {
 
 /* ---------- Coquille de l'application ---------- */
 const navItem = (page, label, active, n) => `<button onclick="App.go('${page}')" aria-current="${active}">${label}${n ? `<span class="count">${n}</span>` : ''}</button>`;
-const ADMIN_GROUPS = { emps: [['emps', 'Dossiers'], ['contracts', 'Contrats'], ['train', 'Formation'], ['evals', 'Auto-évaluations'], ['vault', 'Coffre']], comms: [['msgs', 'Messages'], ['handbook', 'Cahier de l’employé'], ['news', 'Nouvelles'], ['mail', 'Courriels']] };
-const EMP_GROUPS = { dossier: [['minfo', 'Mes informations'], ['mcontract', 'Mon contrat'], ['msal', 'Salaire et avantages'], ['mwarn', 'Avertissements'], ['msecure', 'Confidentiel'], ['meval', 'Auto-évaluation']], msgs: [['mmsg', 'Messages'], ['macc', 'Déclarer un accident']] };
+const ADMIN_GROUPS = { sched: [['sched', 'Horaire'], ['team', 'Discussion d’équipe']], emps: [['emps', 'Dossiers'], ['contracts', 'Contrats'], ['train', 'Formation'], ['evals', 'Auto-évaluations'], ['vault', 'Coffre']], comms: [['msgs', 'Messages'], ['handbook', 'Cahier de l’employé'], ['news', 'Nouvelles'], ['mail', 'Courriels']] };
+const EMP_GROUPS = { dossier: [['minfo', 'Mes informations'], ['mcontract', 'Mon contrat'], ['msal', 'Salaire et avantages'], ['mwarn', 'Avertissements'], ['msecure', 'Confidentiel'], ['meval', 'Auto-évaluation']], msgs: [['mmsg', 'Messages'], ['macc', 'Déclarer un accident']], horaire: [['msched', 'Mon horaire'], ['mteam', 'Discussion d’équipe']] };
 const groupOf = (G, p) => Object.keys(G).find(k => G[k].some(x => x[0] === p));
-function subTabs(G) { const g = groupOf(G, st.view.page); if (!g || G[g].length < 2) return ''; const c = subCounts(); return `<nav class="subtabs">${G[g].map(([p, l]) => `<button onclick="App.go('${p}')" aria-current="${st.view.page === p}">${l}${c[p] ? ` <span class="count">${c[p]}</span>` : ''}</button>`).join('')}</nav>`; }
+function subTabs(G) { const g = groupOf(G, st.view.page); if (!g || G[g].length < 2) return ''; const c = { ...subCounts(), ...(st.role === 'admin' ? { sched: (st.badges || {}).sched } : schedBadges()) }; return `<nav class="subtabs">${G[g].map(([p, l]) => `<button onclick="App.go('${p}')" aria-current="${st.view.page === p}">${l}${c[p] ? ` <span class="count">${c[p]}</span>` : ''}</button>`).join('')}</nav>`; }
 function subCounts() {
   if (st.role === 'admin') { const b = st.badges || {}; return { contracts: b.ctr, msgs: b.msgs, evals: b.evals }; }
   const d = st.data; return { minfo: d.myInfo === undefined ? 0 : infoDone(d.myInfo) ? 0 : 1, mcontract: (d.myCtr || []).filter(c => !c.emp_sig_at).length, mwarn: (d.myWarn || []).filter(w => !w.ack_at).length, msecure: d.vpub ? kindsFor(st.me).filter(k => !(d.mySec || []).some(x => x.kind === k)).length : 0, meval: (d.myEvals || []).filter(v => v.status !== 'remise').length };
 }
-function adminNav() { const p = st.view.page, g = groupOf(ADMIN_GROUPS, p), b = st.badges || {}; return navItem('dash', 'Tableau de bord', p === 'dash') + navItem('emps', 'Employés', g === 'emps' || p === 'emp', (b.ctr || 0) + (b.evals || 0)) + navItem('leaves', 'Congés', p === 'leaves', b.leaves) + navItem('tips', 'Paye et pourboire', p === 'tips') + navItem('acc', 'Santé et sécurité', p === 'acc', b.acc) + navItem('msgs', 'Communication', g === 'comms', b.msgs); }
+function adminNav() { const p = st.view.page, g = groupOf(ADMIN_GROUPS, p), b = st.badges || {}; return navItem('dash', 'Tableau de bord', p === 'dash') + navItem('emps', 'Employés', g === 'emps' || p === 'emp', (b.ctr || 0) + (b.evals || 0)) + navItem('sched', 'Horaire', g === 'sched', b.sched) + navItem('leaves', 'Congés', p === 'leaves', b.leaves) + navItem('tips', 'Paye et pourboire', p === 'tips') + navItem('acc', 'Santé et sécurité', p === 'acc', b.acc) + navItem('msgs', 'Communication', g === 'comms', b.msgs); }
 function empNav() {
   const p = st.view.page, c = subCounts(), d = st.data;
   const nDos = (c.minfo || 0) + (c.mcontract || 0) + (c.mwarn || 0) + (c.msecure || 0) + (c.meval || 0);
   const nLeave = (d.myLeaves || []).filter(l => l.status === 'contre-proposition' || (!l.seen && ['acceptée', 'refusée'].includes(l.status))).length;
   const nMsg = (d.myThreads || []).filter(t => t.unread_emp).length;
-  return navItem('home', 'Accueil', p === 'home') + navItem('minfo', 'Mon dossier', !!groupOf(EMP_GROUPS, p), nDos) + (trainFor(st.me).length ? navItem('mtrain', 'Formation', p === 'mtrain', trainProg(st.me).d < trainProg(st.me).t ? 1 : 0) : '') + navItem('mleave', 'Mes congés', p === 'mleave', nLeave) + navItem('mmsg', 'Messages', !!groupOf({ m: EMP_GROUPS.msgs }, p), nMsg) + navItem('macct', 'Mon compte', p === 'macct');
+  return navItem('home', 'Accueil', p === 'home') + navItem('minfo', 'Mon dossier', !!groupOf({ d: EMP_GROUPS.dossier }, p), nDos) + (trainFor(st.me).length ? navItem('mtrain', 'Formation', p === 'mtrain', trainProg(st.me).d < trainProg(st.me).t ? 1 : 0) : '') + (schedTeamOf(st.me) ? navItem('msched', 'Mon horaire', !!groupOf({ h: EMP_GROUPS.horaire }, p), schedBadges().msched + schedBadges().mteam) : '') + navItem('mleave', 'Mes congés', p === 'mleave', nLeave) + navItem('mmsg', 'Messages', !!groupOf({ m: EMP_GROUPS.msgs }, p), nMsg) + navItem('macct', 'Mon compte', p === 'macct');
 }
 
 function render() {
@@ -296,14 +298,16 @@ async function loadPage() {
         st.data.myPerks = await q(sb.from('perks').select('*').eq('employee_id', id).order('date', { ascending: false }));
       }
     }
+    await schedLoad(p);
   } catch (e) { fail(e); }
   st.loading = false; render();
+  if (['team', 'mteam'].includes(p)) chatScroll();
 }
 
 /* ---------- Pages administratrice ---------- */
 function adminPage() {
   if (st.loading) return loading();
-  switch (st.view.page) { case 'emps': return empsView(); case 'emp': return empDetail(); case 'handbook': return handbookAdmin(); case 'news': return newsAdmin(); case 'leaves': return leavesView(); case 'contracts': return contractsView(); case 'msgs': return adminMsgView(); case 'mail': return mailView(); case 'tips': return tipsView(); case 'vault': return vaultView(); case 'acc': return accView(); case 'train': return adminTrainView(); case 'evals': return adminEvalView(); default: return dashView(); }
+  switch (st.view.page) { case 'sched': return schedAdminView(); case 'team': return teamChatView(); case 'emps': return empsView(); case 'emp': return empDetail(); case 'handbook': return handbookAdmin(); case 'news': return newsAdmin(); case 'leaves': return leavesView(); case 'contracts': return contractsView(); case 'msgs': return adminMsgView(); case 'mail': return mailView(); case 'tips': return tipsView(); case 'vault': return vaultView(); case 'acc': return accView(); case 'train': return adminTrainView(); case 'evals': return adminEvalView(); default: return dashView(); }
 }
 const curRate = id => { const r = (st.data.rates || []).find(x => x.employee_id === id); return r ? r.rate : null; };
 function dashView() {
@@ -1125,6 +1129,7 @@ function empPage() {
   switch (st.view.page) {
     case 'minfo': return myInfoView(); case 'msal': return `<div><p class="eyebrow">Mon dossier</p><h1>Salaire et avantages</h1></div>${salaryBlock(st.data.mySal, st.data.myPerks, false)}`; case 'macct': return accountView();
     case 'mcontract': return myContracts(); case 'mwarn': return `<div class="stack" style="gap:6px"><p class="eyebrow">Mon dossier</p><h1>Avertissements</h1><p class="muted">Tu dois confirmer avoir pris connaissance de chaque avertissement.</p></div>${warnList(st.data.myWarn, false)}`;
+    case 'msched': return myScheduleView(); case 'mteam': return teamChatView();
     case 'mleave': return myLeaves(); case 'mmsg': return empMsgView(); case 'msecure': return mySecure(); case 'meval': return empEvalView(); case 'mtrain': return empTrainView(); case 'macc': return myAcc(); default: return homeView();
   }
 }

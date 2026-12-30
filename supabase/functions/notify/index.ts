@@ -187,6 +187,67 @@ Deno.serve(async (req) => {
         mail = { to: [e.to], subject: "Il te reste des étapes à faire", lines: [`Bonjour ${e.first_name},`, "Pour compléter ton arrivée, il te reste quelques étapes à faire dans ton espace (fiche d’embauche, contrat, documents confidentiels ou cahier de l’employé)."], empId: e.id };
         break;
       }
+      // ---------- Horaire de la vente ----------
+      case "unavail_request": { // employé → direction
+        const { data: u } = await db.from("unavails").select("employee_id, day, all_day, start_t, end_t").eq("id", id).single();
+        if (!u || u.employee_id !== myEmp) return deny();
+        const e = await emp(u.employee_id);
+        mail = { to: adminList, subject: `Non-disponibilité demandée par ${e.name}`, lines: [`Bonjour,`, `${e.name} demande d’être non disponible le ${fr(u.day)} (${u.all_day ? "toute la journée" : `de ${hh(u.start_t)} à ${hh(u.end_t)}`}).`] };
+        break;
+      }
+      case "unavail_answer": { // direction → employé
+        if (!isAdmin) return deny();
+        const { data: u } = await db.from("unavails").select("employee_id, day, status").eq("id", id).single();
+        if (!u) return deny();
+        const e = await emp(u.employee_id);
+        mail = { to: [e.to], subject: u.status === "acceptée" ? "Non-disponibilité acceptée" : "Réponse à ta demande de non-disponibilité", lines: [`Bonjour ${e.first_name},`, `Ta demande de non-disponibilité du ${fr(u.day)} a été ${u.status === "acceptée" ? "acceptée" : "refusée"}.`], empId: e.id };
+        break;
+      }
+      case "sched_pub": { // direction → employé : son horaire de la semaine
+        if (!isAdmin) return deny();
+        const { data: p } = await db.from("sched_pubs").select("employee_id, team, week_start").eq("id", id).single();
+        if (!p) return deny();
+        const e = await emp(p.employee_id);
+        const end = new Date(p.week_start + "T12:00:00"); end.setDate(end.getDate() + 6);
+        const { data: sh } = await db.from("shifts").select("day, start_t, end_t, note").eq("employee_id", p.employee_id).eq("team", p.team)
+          .gte("day", p.week_start).lte("day", end.toISOString().slice(0, 10)).order("day").order("start_t");
+        const list = (sh ?? []).map((x: { day: string; start_t: string; end_t: string; note: string }) => `• ${jour(x.day)} : ${hh(x.start_t)} à ${hh(x.end_t)}${x.note ? ` (${x.note})` : ""}`);
+        mail = { to: [e.to], subject: `Ton horaire de la semaine du ${fr(p.week_start)}`, lines: [`Bonjour ${e.first_name},`, `Voici ton horaire à ${p.team === "Montréal" ? "Berri" : "Laval"} pour la semaine du ${fr(p.week_start)} :`, list.length ? list.join("\n") : "Tu ne travailles pas cette semaine-là."], empId: e.id };
+        break;
+      }
+      case "shift_offer": { // employé → collègues libres de la même équipe (copie cachée) + direction
+        const { data: o } = await db.from("shift_offers").select("from_emp, team, day, start_t, end_t, status").eq("id", id).single();
+        if (!o || o.from_emp !== myEmp || o.status !== "ouvert") return deny();
+        const e = await emp(o.from_emp);
+        const { data: team } = await db.from("employees").select("id, email").eq("magasin", o.team).eq("active", true).neq("id", o.from_emp);
+        const { data: busy } = await db.from("shifts").select("employee_id, start_t, end_t").eq("day", o.day);
+        const { data: un } = await db.from("unavails").select("employee_id, all_day, start_t, end_t").eq("day", o.day).eq("status", "acceptée");
+        const over = (a: string, b: string) => a < o.end_t && b > o.start_t;
+        const free = (team ?? []).filter((t: { id: string }) => !(busy ?? []).some((b: any) => b.employee_id === t.id && over(b.start_t, b.end_t))
+          && !(un ?? []).some((u: any) => u.employee_id === t.id && (u.all_day || over(u.start_t, u.end_t))));
+        const ids = free.map((t: { id: string }) => t.id);
+        const { data: infos } = ids.length ? await db.from("employee_info").select("employee_id, email_perso").in("employee_id", ids) : { data: [] };
+        const to = free.map((t: { id: string; email: string }) => (infos ?? []).find((i: any) => i.employee_id === t.id)?.email_perso || t.email).concat(adminList);
+        mail = { to, bcc: true, subject: `Quart à remplacer le ${jour(o.day)}`, lines: [`Bonjour,`, `${e.first_name} ne peut pas faire son quart du ${jour(o.day)}, de ${hh(o.start_t)} à ${hh(o.end_t)}.`, `Si tu es disponible, connecte-toi et clique sur « Je le prends ». Le premier ou la première qui le prend l’obtient.`] };
+        break;
+      }
+      case "shift_taken": { // employé qui prend le quart → direction + employé remplacé
+        const { data: o } = await db.from("shift_offers").select("from_emp, taken_by, day, start_t, end_t").eq("id", id).single();
+        if (!o || o.taken_by !== myEmp) return deny();
+        const a = await emp(o.from_emp); const b = await emp(o.taken_by);
+        mail = { to: [a.to, ...adminList], bcc: true, subject: `Quart du ${jour(o.day)} remplacé`, lines: [`Bonjour,`, `${b.name} a pris le quart de ${a.name} du ${jour(o.day)}, de ${hh(o.start_t)} à ${hh(o.end_t)}.`] };
+        break;
+      }
+      case "team_msg": { // direction → toute l'équipe (copie cachée)
+        if (!isAdmin) return deny();
+        const { data: m } = await db.from("team_msgs").select("team, from_admin").eq("id", id).single();
+        if (!m || !m.from_admin) return deny();
+        const { data: team } = await db.from("employees").select("id, email").eq("magasin", m.team).eq("active", true);
+        const ids = (team ?? []).map((t: { id: string }) => t.id);
+        const { data: infos } = ids.length ? await db.from("employee_info").select("employee_id, email_perso").in("employee_id", ids) : { data: [] };
+        mail = { to: (team ?? []).map((t: { id: string; email: string }) => (infos ?? []).find((i: any) => i.employee_id === t.id)?.email_perso || t.email), bcc: true, subject: "Nouveau message de la direction", lines: [`Bonjour,`, `La direction a écrit un message à toute l’équipe de ${m.team === "Montréal" ? "Berri" : "Laval"} dans la discussion d’équipe.`] };
+        break;
+      }
       default: return json({ error: "Type inconnu." }, 400);
     }
 
@@ -199,7 +260,7 @@ Deno.serve(async (req) => {
     if ((count ?? 0) > 0) return json({ ok: true, skipped: "doublon" });
 
     const text = `${mail.lines.join("\n\n")}\n\nConnecte-toi pour voir les détails :\n${site}\n\n— Espace équipe Marius & Fanny\nCe courriel est automatique. N’y réponds pas.`;
-    const html = `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1E2A21;max-width:520px">${mail.lines.map((l) => `<p>${escH(l)}</p>`).join("")}<p><a href="${site}" style="display:inline-block;background:#34513A;color:#FFF5E1;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Ouvrir l’espace équipe</a></p><p style="color:#6b6b6b;font-size:12px">— Espace équipe Marius &amp; Fanny<br>Ce courriel est automatique. N’y réponds pas.</p></div>`;
+    const html = `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1E2A21;max-width:520px">${mail.lines.map((l) => `<p>${escH(l).replace(/\n/g, "<br>")}</p>`).join("")}<p><a href="${site}" style="display:inline-block;background:#34513A;color:#FFF5E1;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Ouvrir l’espace équipe</a></p><p style="color:#6b6b6b;font-size:12px">— Espace équipe Marius &amp; Fanny<br>Ce courriel est automatique. N’y réponds pas.</p></div>`;
 
     const transport = nodemailer.createTransport({
       host: Deno.env.get("SMTP_HOST") ?? "smtp.gmail.com",
@@ -224,6 +285,12 @@ Deno.serve(async (req) => {
 
 function fr(d: string) {
   return new Date(String(d).slice(0, 10) + "T12:00:00").toLocaleDateString("fr-CA", { day: "numeric", month: "long", year: "numeric" });
+}
+function hh(t: string) {
+  const [h, m] = String(t).split(":"); return `${Number(h)} h${m && m !== "00" ? ` ${m}` : ""}`;
+}
+function jour(d: string) {
+  return new Date(String(d).slice(0, 10) + "T12:00:00").toLocaleDateString("fr-CA", { weekday: "long", day: "numeric", month: "long" });
 }
 function escH(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));

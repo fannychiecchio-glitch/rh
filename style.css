@@ -506,3 +506,36 @@ h1 .ttl{display:inline-block;width:120px;vertical-align:middle;margin-left:16px;
 /* Liste des employés : tri et groupes */
 .sortrow{flex-wrap:wrap;gap:6px;align-items:center}
 tr.grp td{background:var(--beige,#FFF5E1);color:var(--green,#34513A);font-weight:700;padding-top:12px;border-top:2px solid var(--green,#34513A)}
+
+/* ---------- Horaire de la vente ---------- */
+.seg{gap:6px}
+.weeknav{gap:8px;align-items:center;flex-wrap:wrap}
+.weeknav .wk{font-family:var(--display);font-size:1.15rem}
+.schedbar{flex-wrap:wrap;gap:10px;align-items:center}
+table.sched{border-collapse:separate;border-spacing:0;min-width:860px;font-size:.85rem}
+table.sched th,table.sched td{border-top:1px solid var(--line);border-left:1px solid var(--line);padding:6px;vertical-align:top;text-align:left}
+table.sched thead th{font-weight:700;text-transform:none;letter-spacing:0;border-top:0;padding:8px 6px;white-space:nowrap}
+table.sched th.today,table.sched td.today{background:#FFFBEF}
+table.sched thead th.today{color:var(--green)}
+table.sched .name{position:sticky;left:0;z-index:1;background:var(--cream);border-left:0;min-width:120px;font-weight:700;white-space:nowrap}
+table.sched .name small{display:block;font-weight:400;color:var(--muted);font-size:.75rem}
+table.sched td.sc{min-width:104px;height:64px}
+table.sched td.tot,table.sched tfoot td{font-weight:700;white-space:nowrap}
+table.sched tfoot td,table.sched tfoot th{background:var(--sunk);color:var(--muted)}
+table.sched .sh{display:block;width:100%;text-align:left;background:var(--green);color:var(--cream);border:0;border-radius:6px;padding:4px 7px;margin-bottom:4px;font-weight:700;font-size:.82rem;cursor:pointer;white-space:nowrap}
+table.sched.ro .sh{cursor:default}
+table.sched tr.meRow .name{color:var(--green);text-decoration:underline}
+table.sched .sh small,table.sched .un small{display:block;font-weight:400;font-size:.72rem;white-space:normal}
+table.sched .sh.off{background:var(--yellow);color:var(--warn);outline:2px dashed var(--warn);outline-offset:-2px}
+table.sched .un{background:#E7E2D6;color:#4A4A44;border-radius:6px;padding:4px 7px;margin-bottom:4px;font-size:.78rem;font-weight:700}
+table.sched .un.pend{background:transparent;border:1.5px dashed var(--muted)}
+table.sched .add{display:block;width:100%;border:1px dashed transparent;background:none;color:var(--muted);border-radius:6px;font-size:1rem;line-height:1;padding:3px;cursor:pointer;opacity:.35}
+table.sched td.sc:hover .add,table.sched .add:focus-visible{opacity:1;border-color:var(--line)}
+@media (hover:none){table.sched .add{opacity:.8}}
+.warnline{background:var(--warn-soft);color:var(--warn);border-radius:8px;padding:8px 12px;font-weight:600}
+.bub.dir .bubtxt{background:var(--yellow);border-color:#EED98A}
+.linkbtn{all:unset;cursor:pointer;text-decoration:underline}
+.schedact .btn.primary{background:var(--yellow);border-color:var(--yellow);color:var(--green)}
+.weeknav,.pane .spread > .weeknav{flex-wrap:nowrap}
+.weeknav .wk{min-width:0}
+@media (max-width:780px){.weeknav .wk{font-size:1rem}.schedbar{gap:6px}}
