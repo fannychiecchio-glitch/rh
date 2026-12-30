@@ -11,20 +11,34 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
+
+// Vérifie l'appel : jeton valide, rôle « admin » et validation en deux étapes (aal2).
+function jwtPayload(token: string) {
+  try { const p = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"); return JSON.parse(atob(p + "=".repeat((4 - p.length % 4) % 4))); } catch { return {}; }
+}
+async function whoCalls(req: Request, db: any) {
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) return { user: null, isAdmin: false, why: "Session absente : reconnecte-toi." };
+  const { data: u, error } = await db.auth.getUser(token);
+  if (error || !u?.user) return { user: null, isAdmin: false, why: "Session expirée : déconnecte-toi, puis reconnecte-toi." };
+  const { data: prof } = await db.from("profiles").select("role").eq("id", u.user.id).maybeSingle();
+  const aal = jwtPayload(token).aal;
+  const isAdmin = prof?.role === "admin" && aal === "aal2";
+  const why = prof?.role !== "admin" ? "Ce compte n’est pas un compte administrateur." : aal !== "aal2" ? "Reconnecte-toi avec ton code à 6 chiffres (validation en deux étapes)." : "";
+  return { user: u.user, isAdmin, why };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const url = Deno.env.get("SUPABASE_URL")!;
-    const anon = Deno.env.get("SUPABASE_ANON_KEY")!;
     const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const siteUrl = Deno.env.get("SITE_URL") ?? "https://rh.mariusetfanny.com";
 
     // 1) Vérifier que l'appel vient bien de l'administratrice
-    const asCaller = createClient(url, anon, { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } });
-    const { data: isAdmin, error: e1 } = await asCaller.rpc("is_admin");
-    if (e1 || !isAdmin) return json({ error: "Accès refusé." }, 403);
-
     const admin = createClient(url, service, { auth: { persistSession: false } });
+    const who = await whoCalls(req, admin);
+    if (!who.isAdmin) return json({ error: "Accès refusé. " + who.why }, 403);
     const body = await req.json();
     const action = body.action ?? "invite";
 
