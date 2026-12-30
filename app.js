@@ -325,14 +325,19 @@ function dashView() {
 function empsView() {
   const qy = slug(st.empSearch || ''); const infos = st.data.infos || [];
   const all = st.data.emps || []; const nOff = all.filter(e => !e.active).length; const showOff = st.showInactive && nOff;
-  const list = all.filter(e => (showOff ? !e.active : e.active) && (!qy || slug(fullname(e) + e.poste + e.magasin).includes(qy))).sort((a, b) => a.last_name.localeCompare(b.last_name));
+  const list = all.filter(e => (showOff ? !e.active : e.active) && (!qy || slug(fullname(e) + e.poste + e.magasin).includes(qy))).sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name));
+  const sortBy = st.empSort || (() => { try { return localStorage.getItem('mf_emp_sort'); } catch (x) { return null; } })() || 'nom';
+  const keyOf = e => sortBy === 'poste' ? (e.poste || 'Sans poste') : sortBy === 'magasin' ? e.magasin : '';
+  if (sortBy !== 'nom') list.sort((a, b) => { const ka = keyOf(a), kb = keyOf(b); const oa = sortBy === 'magasin' ? MAGASINS.indexOf(ka) : 0, ob = sortBy === 'magasin' ? MAGASINS.indexOf(kb) : 0; return (oa - ob) || ka.localeCompare(kb, 'fr') || a.last_name.localeCompare(b.last_name); });
   return `<div class="spread"><div><p class="eyebrow">Employés</p><h1>Dossiers</h1></div><button class="btn primary" onclick="App.empForm()">Ajouter un employé</button></div>
   <input type="search" id="emp-q" placeholder="Rechercher par nom, poste ou magasin" value="${esc(st.empSearch || '')}" oninput="App.empQ(this.value)" aria-label="Rechercher">
+  <div class="row sortrow"><span class="small muted">Trier par</span>${[['nom', 'Ordre alphabétique'], ['poste', 'Département'], ['magasin', 'Laval, Montréal ou production']].map(([k, l]) => `<button class="btn sm ${sortBy === k ? 'primary' : ''}" onclick="App.empSortBy('${k}')">${l}</button>`).join('')}</div>
   ${nOff ? `<div class="row"><button class="btn sm ${showOff ? '' : 'ghost'}" onclick="App.toggleInactive()">${showOff ? '← Retour aux employés actifs' : `Voir les employés inactifs (${nOff})`}</button></div>` : ''}
-  ${list.length ? `<div class="tablewrap"><table><thead><tr><th>Nom</th><th>Poste</th><th>Magasin</th><th>Embauche</th><th class="r">Taux horaire</th><th>À suivre</th></tr></thead><tbody>${list.map(e => {
+  ${list.length ? `<div class="tablewrap"><table><thead><tr><th>Nom</th><th>Poste</th><th>Magasin</th><th>Embauche</th><th class="r">Taux horaire</th><th>À suivre</th></tr></thead><tbody>${list.map((e, i) => {
+    const k = keyOf(e); const head = sortBy !== 'nom' && (i === 0 || keyOf(list[i - 1]) !== k) ? `<tr class="grp"><td colspan="6">${esc(k)} <span class="muted">· ${list.filter(x => keyOf(x) === k).length}</span></td></tr>` : '';
     const flags = [!e.active ? '<span class="pill p-mute">Inactif</span>' : '', e.active && !infoDone(infos.find(i => i.employee_id === e.id)) ? '<span class="pill p-warn">Fiche incomplète</span>' : ''].join(' ');
     const r = curRate(e.id);
-    return `<tr class="click" tabindex="0" onclick="App.openEmp('${e.id}')" onkeydown="if(event.key==='Enter')App.openEmp('${e.id}')"><td><b>${esc(fullname(e))}</b></td><td>${esc(e.poste)}</td><td>${esc(e.magasin)}</td><td class="num">${fd(e.start_date)}</td><td class="r num">${r != null ? money(r) : '—'}</td><td>${flags}</td></tr>`;
+    return head + `<tr class="click" tabindex="0" onclick="App.openEmp('${e.id}')" onkeydown="if(event.key==='Enter')App.openEmp('${e.id}')"><td><b>${esc(fullname(e))}</b></td><td>${esc(e.poste)}</td><td>${esc(e.magasin)}</td><td class="num">${fd(e.start_date)}</td><td class="r num">${r != null ? money(r) : '—'}</td><td>${flags}</td></tr>`;
   }).join('')}</tbody></table></div>` : `<div class="list"><p class="empty">${qy ? 'Aucun employé ne correspond.' : showOff ? 'Aucun employé inactif.' : 'Aucun employé actif pour le moment.'}</p></div>`}`;
 }
 function seniority(d) { const m = Math.max(0, Math.floor((new Date() - new Date(d + 'T12:00')) / (30.44 * 864e5))); const y = Math.floor(m / 12), r = m % 12; return [y ? `${y} an${y > 1 ? 's' : ''}` : '', r ? `${r} mois` : ''].filter(Boolean).join(' et ') || 'Moins d’un mois'; }
@@ -1220,6 +1225,7 @@ const App = {
     } catch (e) { err.textContent = errMsg(e); err.hidden = false; if (btn) btn.disabled = false; }
   },
   async resend(id) { try { const { data, error } = await sb.functions.invoke('invite-employee', { body: { action: 'resend', employee_id: id } }); if (error || data?.error) throw new Error(data?.error || error.message); toast(data.mode === 'reset' ? 'Lien de nouveau mot de passe envoyé.' : 'Invitation renvoyée.'); } catch (e) { fail(e); } },
+  empSortBy(k) { st.empSort = k; try { localStorage.setItem('mf_emp_sort', k); } catch (x) {} render(); },
   toggleInactive() { st.showInactive = !st.showInactive; render(); },
   emailForm() {
     const e = st.data.emp;

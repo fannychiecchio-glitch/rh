@@ -502,3 +502,7 @@ h1 .ttl{display:inline-block;width:120px;vertical-align:middle;margin-left:16px;
 .pane .spread > *, .pane .row > select { min-width: 0; max-width: 100%; }
 .pane .spread > .row { flex-wrap: wrap; }
 .pane .inner > * { min-width: 0; }
+
+/* Liste des employés : tri et groupes */
+.sortrow{flex-wrap:wrap;gap:6px;align-items:center}
+tr.grp td{background:var(--beige,#FFF5E1);color:var(--green,#34513A);font-weight:700;padding-top:12px;border-top:2px solid var(--green,#34513A)}
