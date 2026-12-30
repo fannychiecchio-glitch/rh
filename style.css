@@ -539,3 +539,4 @@ table.sched td.sc:hover .add,table.sched .add:focus-visible{opacity:1;border-col
 .weeknav,.pane .spread > .weeknav{flex-wrap:nowrap}
 .weeknav .wk{min-width:0}
 @media (max-width:780px){.weeknav .wk{font-size:1rem}.schedbar{gap:6px}}
+.two[hidden],label[hidden]{display:none}

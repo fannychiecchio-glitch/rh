@@ -189,18 +189,18 @@ Deno.serve(async (req) => {
       }
       // ---------- Horaire de la vente ----------
       case "unavail_request": { // employé → direction
-        const { data: u } = await db.from("unavails").select("employee_id, day, all_day, start_t, end_t").eq("id", id).single();
+        const { data: u } = await db.from("unavails").select("employee_id, day, end_day, all_day, start_t, end_t").eq("id", id).single();
         if (!u || u.employee_id !== myEmp) return deny();
         const e = await emp(u.employee_id);
-        mail = { to: adminList, subject: `Non-disponibilité demandée par ${e.name}`, lines: [`Bonjour,`, `${e.name} demande d’être non disponible le ${fr(u.day)} (${u.all_day ? "toute la journée" : `de ${hh(u.start_t)} à ${hh(u.end_t)}`}).`] };
+        mail = { to: adminList, subject: `Non-disponibilité demandée par ${e.name}`, lines: [`Bonjour,`, `${e.name} demande d’être non disponible ${quand(u)}.`] };
         break;
       }
       case "unavail_answer": { // direction → employé
         if (!isAdmin) return deny();
-        const { data: u } = await db.from("unavails").select("employee_id, day, status").eq("id", id).single();
+        const { data: u } = await db.from("unavails").select("employee_id, day, end_day, all_day, start_t, end_t, status").eq("id", id).single();
         if (!u) return deny();
         const e = await emp(u.employee_id);
-        mail = { to: [e.to], subject: u.status === "acceptée" ? "Non-disponibilité acceptée" : "Réponse à ta demande de non-disponibilité", lines: [`Bonjour ${e.first_name},`, `Ta demande de non-disponibilité du ${fr(u.day)} a été ${u.status === "acceptée" ? "acceptée" : "refusée"}.`], empId: e.id };
+        mail = { to: [e.to], subject: u.status === "acceptée" ? "Non-disponibilité acceptée" : "Réponse à ta demande de non-disponibilité", lines: [`Bonjour ${e.first_name},`, `Ta demande de non-disponibilité ${quand(u)} a été ${u.status === "acceptée" ? "acceptée" : "refusée"}.`], empId: e.id };
         break;
       }
       case "sched_pub": { // direction → employé : son horaire de la semaine
@@ -213,29 +213,6 @@ Deno.serve(async (req) => {
           .gte("day", p.week_start).lte("day", end.toISOString().slice(0, 10)).order("day").order("start_t");
         const list = (sh ?? []).map((x: { day: string; start_t: string; end_t: string; note: string }) => `• ${jour(x.day)} : ${hh(x.start_t)} à ${hh(x.end_t)}${x.note ? ` (${x.note})` : ""}`);
         mail = { to: [e.to], subject: `Ton horaire de la semaine du ${fr(p.week_start)}`, lines: [`Bonjour ${e.first_name},`, `Voici ton horaire à ${p.team === "Montréal" ? "Berri" : "Laval"} pour la semaine du ${fr(p.week_start)} :`, list.length ? list.join("\n") : "Tu ne travailles pas cette semaine-là."], empId: e.id };
-        break;
-      }
-      case "shift_offer": { // employé → collègues libres de la même équipe (copie cachée) + direction
-        const { data: o } = await db.from("shift_offers").select("from_emp, team, day, start_t, end_t, status").eq("id", id).single();
-        if (!o || o.from_emp !== myEmp || o.status !== "ouvert") return deny();
-        const e = await emp(o.from_emp);
-        const { data: team } = await db.from("employees").select("id, email").eq("magasin", o.team).eq("active", true).neq("id", o.from_emp);
-        const { data: busy } = await db.from("shifts").select("employee_id, start_t, end_t").eq("day", o.day);
-        const { data: un } = await db.from("unavails").select("employee_id, all_day, start_t, end_t").eq("day", o.day).eq("status", "acceptée");
-        const over = (a: string, b: string) => a < o.end_t && b > o.start_t;
-        const free = (team ?? []).filter((t: { id: string }) => !(busy ?? []).some((b: any) => b.employee_id === t.id && over(b.start_t, b.end_t))
-          && !(un ?? []).some((u: any) => u.employee_id === t.id && (u.all_day || over(u.start_t, u.end_t))));
-        const ids = free.map((t: { id: string }) => t.id);
-        const { data: infos } = ids.length ? await db.from("employee_info").select("employee_id, email_perso").in("employee_id", ids) : { data: [] };
-        const to = free.map((t: { id: string; email: string }) => (infos ?? []).find((i: any) => i.employee_id === t.id)?.email_perso || t.email).concat(adminList);
-        mail = { to, bcc: true, subject: `Quart à remplacer le ${jour(o.day)}`, lines: [`Bonjour,`, `${e.first_name} ne peut pas faire son quart du ${jour(o.day)}, de ${hh(o.start_t)} à ${hh(o.end_t)}.`, `Si tu es disponible, connecte-toi et clique sur « Je le prends ». Le premier ou la première qui le prend l’obtient.`] };
-        break;
-      }
-      case "shift_taken": { // employé qui prend le quart → direction + employé remplacé
-        const { data: o } = await db.from("shift_offers").select("from_emp, taken_by, day, start_t, end_t").eq("id", id).single();
-        if (!o || o.taken_by !== myEmp) return deny();
-        const a = await emp(o.from_emp); const b = await emp(o.taken_by);
-        mail = { to: [a.to, ...adminList], bcc: true, subject: `Quart du ${jour(o.day)} remplacé`, lines: [`Bonjour,`, `${b.name} a pris le quart de ${a.name} du ${jour(o.day)}, de ${hh(o.start_t)} à ${hh(o.end_t)}.`] };
         break;
       }
       case "team_msg": { // direction → toute l'équipe (copie cachée)
@@ -291,6 +268,10 @@ function hh(t: string) {
 }
 function jour(d: string) {
   return new Date(String(d).slice(0, 10) + "T12:00:00").toLocaleDateString("fr-CA", { weekday: "long", day: "numeric", month: "long" });
+}
+function quand(u: { day: string; end_day: string | null; all_day: boolean; start_t: string | null; end_t: string | null }) {
+  if (u.end_day && u.end_day > u.day) return `du ${jour(u.day)} au ${jour(u.end_day)}`;
+  return `le ${jour(u.day)}${u.all_day ? " (toute la journée)" : ` de ${hh(String(u.start_t))} à ${hh(String(u.end_t))}`}`;
 }
 function escH(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));

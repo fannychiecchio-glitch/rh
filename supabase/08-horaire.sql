@@ -1,7 +1,7 @@
 -- =====================================================================
 -- Espace équipe Marius & Fanny — Horaire de la vente (Laval et Montréal)
--- Quarts de travail, semaines publiées, non-disponibilités,
--- quarts à remplacer, discussion d'équipe.
+-- Quarts de travail, semaines publiées, non-disponibilités (une journée, une période ou
+-- plusieurs jours de vacances), discussion d'équipe.
 -- À coller dans Supabase : SQL Editor → New query → Run
 -- Ce script peut être relancé sans danger (il ne supprime aucune donnée).
 -- =====================================================================
@@ -81,6 +81,7 @@ create table if not exists public.unavails (
   id          uuid primary key default gen_random_uuid(),
   employee_id uuid not null references public.employees(id) on delete cascade,
   day         date not null,
+  end_day     date not null,
   all_day     boolean not null default true,
   start_t     time,
   end_t       time,
@@ -90,26 +91,11 @@ create table if not exists public.unavails (
   decided_at  timestamptz,
   seen        boolean not null default false,
   created_at  timestamptz not null default now(),
-  check (all_day or (start_t is not null and end_t is not null and end_t > start_t))
+  check (end_day >= day and end_day <= day + 366),
+  check (all_day or (end_day = day and start_t is not null and end_t is not null and end_t > start_t))
 );
-create index if not exists unavails_day on public.unavails(day);
+create index if not exists unavails_day on public.unavails(day, end_day);
 
--- ---------- Quarts à remplacer ----------
-create table if not exists public.shift_offers (
-  id         uuid primary key default gen_random_uuid(),
-  shift_id   uuid not null references public.shifts(id) on delete cascade,
-  team       text not null,
-  from_emp   uuid not null references public.employees(id) on delete cascade,
-  day        date not null,
-  start_t    time not null,
-  end_t      time not null,
-  reason     text not null default '' check (length(reason) <= 300),
-  status     text not null default 'ouvert' check (status in ('ouvert','pris','annulé')),
-  taken_by   uuid references public.employees(id) on delete set null,
-  created_at timestamptz not null default now(),
-  taken_at   timestamptz
-);
-create unique index if not exists shift_offers_open on public.shift_offers(shift_id) where status = 'ouvert';
 
 -- ---------- Discussion d'équipe ----------
 create table if not exists public.team_msgs (
@@ -138,53 +124,13 @@ language sql stable security definer set search_path = public as $$
   order by e.first_name, e.last_name;
 $$;
 
--- Est-ce que cet employé est libre à ce moment (aucun quart qui chevauche, aucune non-disponibilité acceptée)?
-create or replace function public.mf_is_free(p_emp uuid, p_day date, p_start time, p_end time) returns boolean
+-- Est-ce que je travaille ce jour-là? (l'employé ne voit l'horaire que des journées où il travaille)
+create or replace function public.mf_i_work(p_day date) returns boolean
 language sql stable security definer set search_path = public as $$
-  select not exists (select 1 from public.shifts s where s.employee_id = p_emp and s.day = p_day and s.start_t < p_end and s.end_t > p_start)
-     and not exists (select 1 from public.unavails u where u.employee_id = p_emp and u.day = p_day and u.status = 'acceptée'
-                     and (u.all_day or (u.start_t < p_end and u.end_t > p_start)));
+  select exists (select 1 from public.shifts s join public.sched_weeks w on w.team = s.team and w.week_start = public.mf_week(s.day)
+                 where s.employee_id = public.my_employee_id() and s.day = p_day);
 $$;
-revoke execute on function public.mf_is_free(uuid, date, time, time) from public, anon, authenticated;
-
--- Rendre un de mes quarts disponible (malade, imprévu…)
-create or replace function public.offer_shift(p_shift uuid, p_reason text) returns uuid
-language plpgsql security definer set search_path = public as $$
-declare s public.shifts; oid uuid;
-begin
-  select * into s from public.shifts where id = p_shift;
-  if not found or s.employee_id is distinct from public.my_employee_id() then raise exception 'Ce quart n’est pas à toi.'; end if;
-  if s.day < current_date then raise exception 'Ce quart est déjà passé.'; end if;
-  if not exists (select 1 from public.sched_weeks w where w.team = s.team and w.week_start = public.mf_week(s.day)) then raise exception 'Cet horaire n’est pas encore publié.'; end if;
-  if exists (select 1 from public.shift_offers o where o.shift_id = s.id and o.status = 'ouvert') then raise exception 'Ce quart est déjà offert aux autres.'; end if;
-  insert into public.shift_offers (shift_id, team, from_emp, day, start_t, end_t, reason)
-  values (s.id, s.team, s.employee_id, s.day, s.start_t, s.end_t, left(coalesce(p_reason, ''), 300)) returning id into oid;
-  return oid;
-end $$;
-
--- Annuler mon offre (je peux finalement travailler)
-create or replace function public.cancel_offer(p_offer uuid) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  update public.shift_offers set status = 'annulé' where id = p_offer and status = 'ouvert'
-    and (from_emp = public.my_employee_id() or public.is_admin());
-  if not found then raise exception 'Cette offre n’est plus ouverte.'; end if;
-end $$;
-
--- Prendre le quart d'une collègue
-create or replace function public.take_shift(p_offer uuid) returns void
-language plpgsql security definer set search_path = public as $$
-declare o public.shift_offers; me uuid := public.my_employee_id();
-begin
-  select * into o from public.shift_offers where id = p_offer for update;
-  if not found or o.status <> 'ouvert' then raise exception 'Ce quart a déjà été pris.'; end if;
-  if me is null or o.team is distinct from public.my_team() then raise exception 'Accès refusé.'; end if;
-  if o.from_emp = me then raise exception 'C’est ton propre quart.'; end if;
-  if o.day < current_date then raise exception 'Ce quart est déjà passé.'; end if;
-  if not public.mf_is_free(me, o.day, o.start_t, o.end_t) then raise exception 'Tu travailles déjà ou tu n’es pas disponible à ce moment-là.'; end if;
-  update public.shifts set employee_id = me where id = o.shift_id;
-  update public.shift_offers set status = 'pris', taken_by = me, taken_at = now() where id = o.id;
-end $$;
+grant execute on function public.mf_i_work(date) to authenticated;
 
 -- Annuler ma demande de non-disponibilité (seulement si elle n'a pas encore de réponse)
 create or replace function public.cancel_unavail(p_id uuid) returns void
@@ -222,7 +168,7 @@ begin
     returning id;
 end $$;
 
-grant execute on function public.team_members(), public.offer_shift(uuid, text), public.cancel_offer(uuid), public.take_shift(uuid),
+grant execute on function public.team_members(),
   public.cancel_unavail(uuid), public.seen_unavails(), public.team_read(), public.publish_week(text, date) to authenticated;
 
 -- ---------- Sécurité ligne par ligne ----------
@@ -231,7 +177,6 @@ alter table public.sched_weeks  enable row level security;
 alter table public.sched_dirty  enable row level security;
 alter table public.sched_pubs   enable row level security;
 alter table public.unavails     enable row level security;
-alter table public.shift_offers enable row level security;
 alter table public.team_msgs    enable row level security;
 alter table public.team_reads   enable row level security;
 
@@ -241,10 +186,11 @@ do $$ declare r record; begin
   end loop;
 end $$;
 
--- quarts : la direction fait tout; l'employé voit l'horaire publié de son équipe
+-- quarts : la direction fait tout; l'employé voit ses quarts publiés et, ces jours-là seulement, ceux de ses collègues
 create policy mf8_sh_admin on public.shifts for all to authenticated using (public.is_admin()) with check (public.is_admin());
 create policy mf8_sh_read  on public.shifts for select to authenticated
-  using (team = public.my_team() and exists (select 1 from public.sched_weeks w where w.team = shifts.team and w.week_start = public.mf_week(shifts.day)));
+  using (team = public.my_team() and exists (select 1 from public.sched_weeks w where w.team = shifts.team and w.week_start = public.mf_week(shifts.day))
+         and (employee_id = public.my_employee_id() or public.mf_i_work(day)));
 create policy mf8_wk_admin on public.sched_weeks for all to authenticated using (public.is_admin()) with check (public.is_admin());
 create policy mf8_wk_read  on public.sched_weeks for select to authenticated using (team = public.my_team());
 create policy mf8_dirty    on public.sched_dirty for select to authenticated using (public.is_admin());
@@ -256,10 +202,6 @@ create policy mf8_un_read  on public.unavails for select to authenticated using 
 create policy mf8_un_ins   on public.unavails for insert to authenticated
   with check (employee_id = public.my_employee_id() and public.my_team() is not null and status = 'en attente'
               and admin_msg = '' and decided_at is null and not seen and day >= current_date);
-
--- quarts à remplacer : visibles par l'équipe; création et prise par les fonctions ci-dessus
-create policy mf8_of_admin on public.shift_offers for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy mf8_of_read  on public.shift_offers for select to authenticated using (team = public.my_team());
 
 -- discussion : chaque équipe voit et écrit dans la sienne; la direction voit tout et peut retirer un message
 create policy mf8_tm_admin on public.team_msgs for all to authenticated using (public.is_admin()) with check (public.is_admin() and from_admin);
