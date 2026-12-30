@@ -64,6 +64,7 @@ function closeModal() { const m = $('#modal'); m.hidden = true; m.innerHTML = ''
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 function errMsg(e) { const m = (e && (e.message || e.error_description || e.error)) || String(e); if (/Invalid login/i.test(m)) return 'Courriel ou mot de passe incorrect.'; if (/rate limit/i.test(m)) return 'Trop de tentatives. Réessaie dans quelques minutes.'; if (/JWT|permission|row-level/i.test(m)) return 'Accès refusé. Reconnecte-toi.'; return m; }
 function fail(e) { console.error(e); toast(errMsg(e)); }
+async function callInvite(body) { const { data, error } = await sb.functions.invoke('invite-employee', { body }); if (error || data?.error) { let m = data?.error; if (!m && error?.context) { try { m = (await error.context.json()).error; } catch (x) {} } throw new Error(m || error.message); } return data; }
 async function q(promise) { const { data, error } = await promise; if (error) throw error; return data; }
 
 function hbRender(t) {
@@ -323,14 +324,16 @@ function dashView() {
 }
 function empsView() {
   const qy = slug(st.empSearch || ''); const infos = st.data.infos || [];
-  const list = (st.data.emps || []).filter(e => !qy || slug(fullname(e) + e.poste + e.magasin).includes(qy)).sort((a, b) => (b.active - a.active) || a.last_name.localeCompare(b.last_name));
+  const all = st.data.emps || []; const nOff = all.filter(e => !e.active).length; const showOff = st.showInactive && nOff;
+  const list = all.filter(e => (showOff ? !e.active : e.active) && (!qy || slug(fullname(e) + e.poste + e.magasin).includes(qy))).sort((a, b) => a.last_name.localeCompare(b.last_name));
   return `<div class="spread"><div><p class="eyebrow">Employés</p><h1>Dossiers</h1></div><button class="btn primary" onclick="App.empForm()">Ajouter un employé</button></div>
   <input type="search" id="emp-q" placeholder="Rechercher par nom, poste ou magasin" value="${esc(st.empSearch || '')}" oninput="App.empQ(this.value)" aria-label="Rechercher">
+  ${nOff ? `<div class="row"><button class="btn sm ${showOff ? '' : 'ghost'}" onclick="App.toggleInactive()">${showOff ? '← Retour aux employés actifs' : `Voir les employés inactifs (${nOff})`}</button></div>` : ''}
   ${list.length ? `<div class="tablewrap"><table><thead><tr><th>Nom</th><th>Poste</th><th>Magasin</th><th>Embauche</th><th class="r">Taux horaire</th><th>À suivre</th></tr></thead><tbody>${list.map(e => {
     const flags = [!e.active ? '<span class="pill p-mute">Inactif</span>' : '', e.active && !infoDone(infos.find(i => i.employee_id === e.id)) ? '<span class="pill p-warn">Fiche incomplète</span>' : ''].join(' ');
     const r = curRate(e.id);
     return `<tr class="click" tabindex="0" onclick="App.openEmp('${e.id}')" onkeydown="if(event.key==='Enter')App.openEmp('${e.id}')"><td><b>${esc(fullname(e))}</b></td><td>${esc(e.poste)}</td><td>${esc(e.magasin)}</td><td class="num">${fd(e.start_date)}</td><td class="r num">${r != null ? money(r) : '—'}</td><td>${flags}</td></tr>`;
-  }).join('')}</tbody></table></div>` : `<div class="list"><p class="empty">${qy ? 'Aucun employé ne correspond.' : 'Aucun employé pour le moment.'}</p></div>`}`;
+  }).join('')}</tbody></table></div>` : `<div class="list"><p class="empty">${qy ? 'Aucun employé ne correspond.' : showOff ? 'Aucun employé inactif.' : 'Aucun employé actif pour le moment.'}</p></div>`}`;
 }
 function seniority(d) { const m = Math.max(0, Math.floor((new Date() - new Date(d + 'T12:00')) / (30.44 * 864e5))); const y = Math.floor(m / 12), r = m % 12; return [y ? `${y} an${y > 1 ? 's' : ''}` : '', r ? `${r} mois` : ''].filter(Boolean).join(' et ') || 'Moins d’un mois'; }
 function empDetail() {
@@ -342,8 +345,8 @@ function empDetail() {
   if (tab === 'contrat') body = `<div class="spread"><p class="muted">${esc(e.first_name)} peut signer dans son espace, ou sur ton appareil quand tu lui présentes la plateforme.</p><button class="btn primary" onclick="App.contractForm('${e.id}')">Créer un contrat</button></div>${contractRows((st.data.empCtr || []).map(c => ({ c, e })), false, 'Aucun contrat pour cet employé.')}`;
   if (tab === 'warn') body = `<div class="spread"><p class="muted">${esc(e.first_name)} doit confirmer avoir pris connaissance de chaque avertissement.</p><button class="btn primary" onclick="App.warnForm('${e.id}')">Émettre un avertissement</button></div>${warnList(st.data.empWarn, true)}`;
   if (tab === 'conges') body = adminSickPanel(e) + `<section class="section"><h2>Vacances et autres congés</h2>${leaveList((st.data.empLeaves || []).map(l => ({ ...l, emp: e })), true)}</section>`;
-  if (tab === 'profil') body = `<div class="panel stack"><dl class="facts"><div><dt>Poste</dt><dd>${esc(e.poste) || '—'}</dd></div><div><dt>Magasin</dt><dd>${esc(e.magasin)}</dd></div><div><dt>Groupe de pourboire</dt><dd>${TIP_GROUPS[e.tip_group]}</dd></div><div><dt>Date d’embauche</dt><dd>${fd(e.start_date)}</dd></div><div><dt>Ancienneté</dt><dd>${seniority(e.start_date)}</dd></div><div><dt>Courriel de connexion</dt><dd>${esc(e.email)}</dd></div><div><dt>Statut</dt><dd>${e.active ? '<span class="pill p-ok">Actif</span>' : '<span class="pill p-mute">Inactif, ne peut plus se connecter</span>'}</dd></div></dl>
-    <div class="row"><button class="btn" onclick="App.empForm('${e.id}')">Modifier le profil</button><button class="btn" onclick="App.resend('${e.id}')">Renvoyer l’invitation</button><button class="btn" onclick="App.toggleActive()">${e.active ? 'Désactiver l’accès' : 'Réactiver l’accès'}</button></div></div>`;
+  if (tab === 'profil') body = `<div class="panel stack"><dl class="facts"><div><dt>Poste</dt><dd>${esc(e.poste) || '—'}</dd></div><div><dt>Magasin</dt><dd>${esc(e.magasin)}</dd></div><div><dt>Groupe de pourboire</dt><dd>${TIP_GROUPS[e.tip_group]}</dd></div><div><dt>Date d’embauche</dt><dd>${fd(e.start_date)}</dd></div><div><dt>Ancienneté</dt><dd>${seniority(e.start_date)}</dd></div><div><dt>Courriel de connexion</dt><dd>${esc(e.email)} <button class="btn sm ghost" onclick="App.emailForm()">Modifier</button></dd></div><div><dt>Statut</dt><dd>${e.active ? '<span class="pill p-ok">Actif</span>' : '<span class="pill p-mute">Inactif, ne peut plus se connecter</span>'}</dd></div></dl>
+    <div class="row"><button class="btn" onclick="App.empForm('${e.id}')">Modifier le profil</button><button class="btn" onclick="App.resend('${e.id}')">Renvoyer l’invitation</button><button class="btn" onclick="App.toggleActive()">${e.active ? 'Rendre inactif' : 'Réactiver'}</button><button class="btn ghost crit" onclick="App.deleteEmpForm()">Supprimer l’employé</button></div></div>`;
   if (tab === 'profil') body += keysCard(e);
   if (tab === 'fiche') body = `<div class="panel">${infoForm(st.data.empInfo, 'admin')}</div>`;
   if (tab === 'salaire') body = empEvalCard() + salaryBlock(st.data.empSal, st.data.empPerks, true) + empTips(e);
@@ -1217,7 +1220,34 @@ const App = {
     } catch (e) { err.textContent = errMsg(e); err.hidden = false; if (btn) btn.disabled = false; }
   },
   async resend(id) { try { const { data, error } = await sb.functions.invoke('invite-employee', { body: { action: 'resend', employee_id: id } }); if (error || data?.error) throw new Error(data?.error || error.message); toast(data.mode === 'reset' ? 'Lien de nouveau mot de passe envoyé.' : 'Invitation renvoyée.'); } catch (e) { fail(e); } },
-  async toggleActive() { const e = st.data.emp; try { await q(sb.from('employees').update({ active: !e.active }).eq('id', e.id)); toast(e.active ? 'Accès désactivé. Le dossier est conservé.' : 'Accès réactivé.'); await loadPage(); } catch (x) { fail(x); } },
+  toggleInactive() { st.showInactive = !st.showInactive; render(); },
+  emailForm() {
+    const e = st.data.emp;
+    modal('Modifier le courriel', `<form class="stack" onsubmit="App.saveEmail(event)"><label>Courriel de ${esc(e.first_name)}<input type="email" name="email" required value="${esc(e.email)}" autocomplete="off"></label>
+    <p class="small muted">S’il ne s’est jamais connecté, l’ancienne invitation est annulée et une nouvelle est envoyée à la bonne adresse. S’il se connecte déjà, il utilisera la nouvelle adresse avec le même mot de passe.</p>
+    <p id="em-err" class="err" hidden></p><div class="row"><button class="btn primary">Enregistrer</button><button type="button" class="btn ghost" onclick="App.close()">Annuler</button></div></form>`);
+  },
+  async saveEmail(ev) {
+    const f = formData(ev); const err = $('#em-err'); const btn = ev.submitter; if (btn) btn.disabled = true;
+    try { const d = await callInvite({ action: 'email', employee_id: st.data.emp.id, email: f.email.trim() }); closeModal(); toast(d.mode === 'reinvited' ? `Courriel corrigé. Nouvelle invitation envoyée à ${f.email.trim()}.` : d.mode === 'same' ? 'Aucun changement.' : 'Courriel modifié.'); await loadPage(); }
+    catch (e) { err.textContent = errMsg(e); err.hidden = false; if (btn) btn.disabled = false; }
+  },
+  deleteEmpForm() {
+    const e = st.data.emp;
+    modal('Supprimer l’employé', `<form class="stack" onsubmit="App.deleteEmp(event)"><p><b>${esc(fullname(e))}</b> et tout son dossier seront effacés pour toujours : fiche, avertissements, congés, messages, documents et coffre confidentiel. On ne peut pas annuler.</p>
+    <p class="small muted">Par sécurité, un dossier qui contient un contrat signé ou une paye verrouillée ne peut pas être supprimé.</p>
+    <p class="small muted">Pour un employé qui quitte, choisis plutôt « Rendre inactif » : il ne peut plus se connecter, il disparaît de ta liste et son dossier reste conservé (les registres de paie doivent généralement être gardés quelques années). La suppression sert surtout pour un dossier créé par erreur. Pense à télécharger ta sauvegarde avant.</p>
+    <label>Pour confirmer, écris SUPPRIMER<input name="ok" required autocomplete="off" autocapitalize="characters"></label>
+    <p id="del-err" class="err" hidden></p><div class="row"><button class="btn primary" style="background:var(--crit);border-color:var(--crit)">Supprimer définitivement</button><button type="button" class="btn ghost" onclick="App.close()">Annuler</button></div></form>`);
+  },
+  async deleteEmp(ev) {
+    const f = formData(ev); const err = $('#del-err'); const btn = ev.submitter;
+    if (f.ok.trim().toUpperCase() !== 'SUPPRIMER') { err.textContent = 'Écris SUPPRIMER pour confirmer.'; err.hidden = false; return; }
+    if (btn) btn.disabled = true;
+    try { const e = st.data.emp; await callInvite({ action: 'delete', employee_id: e.id }); closeModal(); toast(`${fullname(e)} a été supprimé.`); App.go('emps'); }
+    catch (x) { err.textContent = errMsg(x); err.hidden = false; if (btn) btn.disabled = false; }
+  },
+  async toggleActive() { const e = st.data.emp; try { await q(sb.from('employees').update({ active: !e.active }).eq('id', e.id)); toast(e.active ? 'Employé inactif : il ne peut plus se connecter et n’apparaît plus dans ta liste. Son dossier est conservé.' : 'Employé réactivé.'); await loadPage(); } catch (x) { fail(x); } },
   salaryForm() { modal('Changer le salaire', `<form class="stack" onsubmit="App.saveSalary(event)"><div class="two"><label>Nouveau taux horaire ($)<input type="number" step="0.01" min="0" name="rate" required></label><label>En vigueur le<input type="date" name="effective" required value="${TODAY}"></label></div><label>Raison<input name="note" placeholder="Ex. révision annuelle"></label><div class="row"><button class="btn primary">Enregistrer</button><button type="button" class="btn ghost" onclick="App.close()">Annuler</button></div></form>`); },
   async saveSalary(ev) { const f = formData(ev); try { await q(sb.from('salary_history').insert({ employee_id: st.view.id, effective: f.effective, rate: Number(f.rate), note: f.note })); closeModal(); toast('Salaire mis à jour.'); await loadPage(); } catch (e) { fail(e); } },
   async delSalary(id) { try { await q(sb.from('salary_history').delete().eq('id', id)); await loadPage(); } catch (e) { fail(e); } },
