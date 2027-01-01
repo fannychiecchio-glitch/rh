@@ -30,19 +30,20 @@ function sched() { if (!st.sched) st.sched = { team: 'Laval', week: weekOf(TODAY
 async function schedLoad(p) {
   const S = sched();
   if (st.role === 'admin') {
-    const { count } = await sb.from('unavails').select('id', { count: 'exact', head: true }).eq('status', 'en attente');
-    st.badges = { ...(st.badges || {}), sched: count || 0 };
+    const [{ count }, { count: c2 }] = await Promise.all([sb.from('unavails').select('id', { count: 'exact', head: true }).eq('status', 'en attente'), sb.from('shift_offers').select('id', { count: 'exact', head: true }).eq('status', 'en approbation')]);
+    st.badges = { ...(st.badges || {}), sched: (count || 0) + (c2 || 0) };
     if (p === 'sched') {
       const days = weekDays(S.week), end = days[6];
-      const [emps, shifts, wk, dirty, uns, pend] = await Promise.all([
+      const [emps, shifts, wk, dirty, uns, pend, offers] = await Promise.all([
         q(sb.from('employees').select('id,first_name,last_name,poste,magasin,active').order('first_name')),
         q(sb.from('shifts').select('*').eq('team', S.team).gte('day', S.week).lte('day', end).order('start_t')),
         q(sb.from('sched_weeks').select('*').eq('team', S.team).eq('week_start', S.week)),
         q(sb.from('sched_dirty').select('employee_id').eq('team', S.team).eq('week_start', S.week)),
         q(sb.from('unavails').select('*').in('status', ['en attente', 'acceptée']).lte('day', end).gte('end_day', S.week)),
         q(sb.from('unavails').select('*').eq('status', 'en attente').gte('end_day', TODAY).order('day')),
+        q(sb.from('shift_offers').select('*').in('status', ['ouvert', 'en approbation']).gte('day', TODAY).order('day')),
       ]);
-      Object.assign(st.data, { sEmps: emps, sShifts: shifts, sWeek: wk[0] || null, sDirty: dirty, sUns: uns, sPend: pend });
+      Object.assign(st.data, { sEmps: emps, sShifts: shifts, sWeek: wk[0] || null, sDirty: dirty, sUns: uns, sPend: pend, sOffers: offers });
     }
     if (p === 'team') {
       const [emps, msgs] = await Promise.all([q(sb.from('employees').select('id,first_name,last_name,magasin,active')), q(sb.from('team_msgs').select('*').eq('team', S.team).order('created_at', { ascending: false }).limit(200))]);
@@ -54,14 +55,16 @@ async function schedLoad(p) {
   // Employé
   const team = schedTeamOf(st.me); if (!team) return;
   const me = st.me.id;
-  const [mine, myUns, rd, last] = await Promise.all([
+  const [mine, myUns, rd, last, offers, decl] = await Promise.all([
     q(sb.from('shifts').select('*').eq('employee_id', me).gte('day', TODAY).order('day').order('start_t')),
     q(sb.from('unavails').select('*').eq('employee_id', me).order('day', { ascending: false }).limit(60)),
     q(sb.from('team_reads').select('last_read').eq('employee_id', me)),
     q(sb.from('team_msgs').select('created_at,from_emp').order('created_at', { ascending: false }).limit(50)),
+    q(sb.from('shift_offers').select('*').in('status', ['ouvert', 'en approbation']).gte('day', TODAY).order('day')),
+    q(sb.from('offer_declines').select('offer_id').eq('employee_id', me)),
   ]);
   const lr = rd[0]?.last_read || '1970-01-01';
-  Object.assign(st.data, { myShifts: mine, myUns, tUnread: last.filter(m => m.created_at > lr && m.from_emp !== me).length });
+  Object.assign(st.data, { myShifts: mine, sOffers: offers, myDecl: decl.map(x => x.offer_id), myUns, tUnread: last.filter(m => m.created_at > lr && m.from_emp !== me).length });
   if (p === 'msched' || p === 'mteam') st.data.tMembers = await q(sb.rpc('team_members'));
   if (p === 'msched') {
     // Les collègues qui travaillent les mêmes jours que moi (la base ne montre que ces journées-là)
@@ -79,7 +82,12 @@ async function schedLoad(p) {
 function schedBadges() {
   const d = st.data, me = st.me?.id;
   const answers = (d.myUns || []).filter(u => !u.seen && ['acceptée', 'refusée'].includes(u.status)).length;
-  return { msched: answers, mteam: d.tUnread || 0 };
+  return { msched: answers + openForMe().length, mteam: d.tUnread || 0 };
+}
+// Quarts offerts par des collègues que je peux accepter
+function openForMe() {
+  const d = st.data, me = st.me?.id;
+  return (d.sOffers || []).filter(o => o.status === 'ouvert' && o.from_emp !== me && !(d.myDecl || []).includes(o.id) && !(d.myShifts || []).some(s => s.day === o.day && overlap(s.start_t, s.end_t, o.start_t, o.end_t)) && !(d.myUns || []).some(u => u.status === 'acceptée' && unOn(u, o.day) && (u.all_day || overlap(u.start_t, u.end_t, o.start_t, o.end_t))));
 }
 
 /* ---------- Administratrice : grille de la semaine ---------- */
@@ -99,12 +107,13 @@ function schedAdminView() {
     const u = uns.filter(x => x.employee_id === e.id && unOn(x, day));
     const s = shifts.filter(x => x.employee_id === e.id && x.day === day);
     return `<td class="sc${day === TODAY ? ' today' : ''}">${u.map(x => `<div class="un${x.status === 'en attente' ? ' pend' : ''}" title="${esc(x.reason)}">${x.status === 'en attente' ? 'Demande : ' : ''}Non dispo<small>${unLabel(x)}</small></div>`).join('')}
-      ${s.map(x => `<button class="sh" onclick="App.shiftForm('${x.id}')">${hm(x.start_t)} – ${hm(x.end_t)}${x.note ? `<small>${esc(x.note)}</small>` : ''}</button>`).join('')}
+      ${s.map(x => { const o = (d.sOffers || []).find(z => z.shift_id === x.id); return `<button class="sh${o ? ' off' : ''}" onclick="App.shiftForm('${x.id}')">${hm(x.start_t)} – ${hm(x.end_t)}${o ? `<small>${o.status === 'ouvert' ? 'À remplacer' : 'Remplacement à approuver'}</small>` : x.note ? `<small>${esc(x.note)}</small>` : ''}</button>`; }).join('')}
       <button class="add" onclick="App.shiftForm('', '${e.id}', '${day}')" aria-label="Ajouter un quart à ${esc(e.first_name)} le ${dayLong(day)}">+</button></td>`;
   };
   const dayTot = day => shifts.filter(s => s.day === day).reduce((a, s) => a + shiftH(s), 0);
   return `<div class="spread"><div><p class="eyebrow">Horaire</p><h1>Horaire de la vente</h1></div>${teamSwitch('schedTeam')}</div>
   ${pend.length ? `<section class="section"><h2>Demandes de non-disponibilité <span class="count">${pend.length}</span></h2><div class="list">${pend.map(u => { const e = empOf(u.employee_id); return `<div class="item"><div class="grow"><b>${esc(fullname(e))}</b><span class="small">${unDates(u)} · ${unLabel(u)}</span>${u.reason ? `<span class="small muted">« ${esc(u.reason)} »</span>` : ''}</div><div class="row"><button class="btn sm ok" onclick="App.unavailDecide('${u.id}', true)">Accepter</button><button class="btn sm ghost crit" onclick="App.unavailRefuseForm('${u.id}')">Refuser</button></div></div>`; }).join('')}</div></section>` : ''}
+  ${(() => { const offs = (d.sOffers || []).filter(o => o.team === S.team); if (!offs.length) return ''; const appr = offs.filter(o => o.status === 'en approbation'), open = offs.filter(o => o.status === 'ouvert'); return `<section class="section"><h2>Remplacements ${appr.length ? `<span class="count">${appr.length} à approuver</span>` : ''}</h2><div class="list">${appr.map(o => `<div class="item"><div class="grow"><b>${esc(fullname(empOf(o.taken_by)))} veut prendre le quart de ${esc(fullname(empOf(o.from_emp)))}</b><span class="small">${dayLong(o.day)} · ${hm(o.start_t)} à ${hm(o.end_t)}</span>${o.reason ? `<span class="small muted">« ${esc(o.reason)} »</span>` : ''}</div><div class="row"><button class="btn sm ok" onclick="App.offerDecide('${o.id}', true)">Approuver</button><button class="btn sm ghost crit" onclick="App.offerDecide('${o.id}', false)">Refuser</button></div></div>`).join('')}${open.map(o => `<div class="item"><div class="grow"><b>${esc(fullname(empOf(o.from_emp)))} a rendu son quart disponible</b><span class="small">${dayLong(o.day)} · ${hm(o.start_t)} à ${hm(o.end_t)}${o.reason ? ` · « ${esc(o.reason)} »` : ''}</span><span class="small muted">Personne ne l’a encore accepté.</span></div><button class="btn sm ghost" onclick="App.offerCancel('${o.id}')">Retirer l’offre</button></div>`).join('')}</div></section>`; })()}
   <div class="spread schedbar">${weekNav()}<div class="row">${status}</div></div>
   <div class="row schedact">${pubBtn}<button class="btn" onclick="App.copyWeekForm()">Copier la semaine précédente</button></div>
   ${rows.length ? `<div class="tablewrap"><table class="sched"><thead><tr><th class="name">Employé</th>${days.map(day => `<th class="${day === TODAY ? 'today' : ''}">${dayShort(day)}</th>`).join('')}<th class="r">Total</th></tr></thead>
@@ -149,8 +158,9 @@ function myScheduleView() {
   const mine = d.myShifts || [], co = d.coShifts || [];
   const uns = (d.myUns || []).filter(u => u.status !== 'annulée' && unEnd(u) >= addDays(TODAY, -30));
   return `<div class="spread"><div><p class="eyebrow">Horaire</p><h1>Mon horaire</h1></div><button class="btn primary" onclick="App.unavailForm()">Je ne suis pas disponible</button></div>
-  <section class="section"><h2>Mes prochains quarts</h2>${mine.length ? `<div class="list">${mine.map(s => { const w = co.filter(c => c.day === s.day); return `<div class="item"><div class="grow"><b>${dayLong(s.day)}</b><span class="small">${hm(s.start_t)} à ${hm(s.end_t)} · ${hfmt(shiftH(s))}${s.pause_min ? ` (pause de ${s.pause_min} min)` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</span>
-    <span class="small muted">${w.length ? `Avec ${w.map(c => `${esc(nm(c.employee_id))} (${hm(c.start_t)} – ${hm(c.end_t)})`).join(', ')}` : 'Personne d’autre à l’horaire ce jour-là'}</span></div></div>`; }).join('')}</div>` : '<div class="list"><p class="empty">Aucun quart publié pour le moment.</p></div>'}</section>
+  ${(() => { const av = openForMe(), pend = (d.sOffers || []).filter(o => o.status === 'en approbation' && o.taken_by === st.me.id); if (!av.length && !pend.length) return ''; return `<section class="section"><h2>Quarts disponibles</h2><div class="list">${pend.map(o => `<div class="item"><div class="grow"><b>${dayLong(o.day)} · ${hm(o.start_t)} à ${hm(o.end_t)}</b><span class="small muted">Quart de ${esc(nm(o.from_emp))}</span></div><span class="pill p-warn">Tu l’as accepté · en attente de la direction</span></div>`).join('')}${av.map(o => `<div class="item"><div class="grow"><b>${dayLong(o.day)} · ${hm(o.start_t)} à ${hm(o.end_t)}</b><span class="small muted">Quart de ${esc(nm(o.from_emp))}${o.reason ? ` · « ${esc(o.reason)} »` : ''}</span></div><div class="row"><button class="btn sm ok" onclick="App.acceptForm('${o.id}')">Accepter</button><button class="btn sm ghost" onclick="App.offerDecline('${o.id}')">Refuser</button></div></div>`).join('')}</div></section>`; })()}
+  <section class="section"><h2>Mes prochains quarts</h2>${mine.length ? `<p class="small muted">Tu ne peux pas faire un quart? Touche-le pour le rendre disponible à tes collègues.</p><div class="list">${mine.map(s => { const w = co.filter(c => c.day === s.day); const o = (d.sOffers || []).find(z => z.shift_id === s.id); return `<div class="item click" role="button" tabindex="0" onclick="App.offerForm('${s.id}')" onkeydown="if(event.key==='Enter')this.click()"><div class="grow"><b>${dayLong(s.day)}</b><span class="small">${hm(s.start_t)} à ${hm(s.end_t)} · ${hfmt(shiftH(s))}${s.pause_min ? ` (pause de ${s.pause_min} min)` : ''}${s.note ? ` · ${esc(s.note)}` : ''}</span>
+    <span class="small muted">${w.length ? `Avec ${w.map(c => `${esc(nm(c.employee_id))} (${hm(c.start_t)} – ${hm(c.end_t)})`).join(', ')}` : 'Personne d’autre à l’horaire ce jour-là'}</span></div>${o ? `<span class="pill p-warn">${o.status === 'ouvert' ? 'Offert à tes collègues' : 'Remplacement en attente de la direction'}</span>` : '<span class="chev" aria-hidden="true">›</span>'}</div>`; }).join('')}</div>` : '<div class="list"><p class="empty">Aucun quart publié pour le moment.</p></div>'}</section>
   <section class="section"><h2>Mes non-disponibilités</h2>${uns.length ? `<div class="list">${uns.map(u => `<div class="item"><div class="grow"><b>${unDates(u)}</b><span class="small">${unLabel(u)}${u.reason ? ` · ${esc(u.reason)}` : ''}</span>${u.admin_msg ? `<span class="small muted">Direction : ${esc(u.admin_msg)}</span>` : ''}</div>${pill(u.status)}${u.status === 'en attente' ? `<button class="btn sm ghost" onclick="App.unavailCancel('${u.id}')">Annuler</button>` : ''}</div>`).join('')}</div>` : '<div class="list"><p class="empty">Aucune demande.</p></div>'}
   <p class="small muted">Demande-les au moins 2 semaines d’avance, avant que l’horaire soit fait.</p></section>`;
 }
@@ -263,6 +273,32 @@ Object.assign(App, {
     catch (e) { err.textContent = errMsg(e); err.hidden = false; if (btn) btn.disabled = false; }
   },
   async unavailCancel(id) { try { await q(sb.rpc('cancel_unavail', { p_id: id })); toast('Demande annulée.'); await loadPage(); } catch (e) { fail(e); } },
+  offerForm(shiftId) {
+    const s = st.data.myShifts.find(x => x.id === shiftId); const o = (st.data.sOffers || []).find(z => z.shift_id === shiftId);
+    if (o) return modal('Quart offert', `<div class="stack"><p>Ton quart du <b>${dayLong(s.day)}, de ${hm(s.start_t)} à ${hm(s.end_t)}</b> ${o.status === 'ouvert' ? 'est offert à tes collègues. Personne ne l’a encore accepté.' : 'a été accepté par une collègue. La direction doit approuver le changement.'}</p><p class="small muted">Tant que la direction n’a pas approuvé, ce quart reste le tien.</p>
+      <div class="row"><button class="btn" onclick="App.offerCancel('${o.id}')">Je peux finalement y aller</button><button class="btn ghost" onclick="App.close()">Fermer</button></div></div>`);
+    modal('Rendre mon quart disponible', `<form class="stack" onsubmit="App.offerSave(event,'${shiftId}')"><p>Ton quart du <b>${dayLong(s.day)}, de ${hm(s.start_t)} à ${hm(s.end_t)}</b> sera proposé à tes collègues qui ne travaillent pas à ce moment. Elles reçoivent un courriel et peuvent l’accepter ou le refuser.</p>
+    <p class="small muted">Quand une collègue l’accepte, la direction doit approuver avant que l’horaire change. D’ici là, ce quart reste le tien.</p>
+    <label>Raison (facultatif, visible par tes collègues)<input name="reason" maxlength="300" placeholder="Ex. malade"></label>
+    <p id="of-err" class="err" hidden></p><div class="row"><button class="btn primary">Rendre mon quart disponible</button><button type="button" class="btn ghost" onclick="App.close()">Annuler</button></div></form>`);
+  },
+  async offerSave(ev, shiftId) {
+    const f = formData(ev), err = $('#of-err'), btn = ev.submitter; if (btn) btn.disabled = true;
+    try { const oid = await q(sb.rpc('offer_shift', { p_shift: shiftId, p_reason: f.reason.trim() })); notify('shift_offer', oid); closeModal(); toast('Ton quart est proposé à tes collègues.'); await loadPage(); }
+    catch (e) { err.textContent = errMsg(e); err.hidden = false; if (btn) btn.disabled = false; }
+  },
+  async offerCancel(id) { try { await q(sb.rpc('cancel_offer', { p_offer: id })); closeModal(); toast('Offre retirée.'); await loadPage(); } catch (e) { fail(e); } },
+  acceptForm(id) {
+    const o = st.data.sOffers.find(x => x.id === id); const e = (st.data.tMembers || []).find(x => x.id === o.from_emp);
+    modal('Accepter ce quart', `<div class="stack"><p>Tu acceptes le quart ${e ? `de <b>${esc(e.first_name)}</b> ` : ''}du <b>${dayLong(o.day)}, de ${hm(o.start_t)} à ${hm(o.end_t)}</b>.</p><p class="small muted">La direction doit approuver le changement. Tu recevras un courriel quand ce sera fait.</p>
+    <div class="row"><button class="btn primary" onclick="App.accept('${id}')">Accepter</button><button class="btn ghost" onclick="App.close()">Annuler</button></div></div>`);
+  },
+  async accept(id) { try { await q(sb.rpc('accept_offer', { p_offer: id })); notify('shift_accepted', id); closeModal(); toast('Merci! La direction va approuver le changement.'); await loadPage(); } catch (e) { closeModal(); fail(e); await loadPage(); } },
+  async offerDecline(id) { try { await q(sb.rpc('decline_offer', { p_offer: id })); toast('D’accord, ce quart ne te sera plus proposé.'); await loadPage(); } catch (e) { fail(e); } },
+  async offerDecide(id, ok) {
+    try { await q(sb.rpc('decide_offer', { p_offer: id, p_ok: ok })); if (ok) notify('shift_decision', id); toast(ok ? 'Remplacement approuvé. L’horaire est changé et les deux employées sont avisées.' : 'Remplacement refusé. Le quart est de nouveau proposé aux autres.'); await loadPage(); } catch (e) { fail(e); }
+  },
+
   // Discussion
   async chatSend(ev) {
     const f = formData(ev), body = (f.body || '').trim(); if (!body) return; const btn = ev.submitter; if (btn) btn.disabled = true;

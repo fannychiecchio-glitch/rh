@@ -540,3 +540,6 @@ table.sched td.sc:hover .add,table.sched .add:focus-visible{opacity:1;border-col
 .weeknav .wk{min-width:0}
 @media (max-width:780px){.weeknav .wk{font-size:1rem}.schedbar{gap:6px}}
 .two[hidden],label[hidden]{display:none}
+.list>.item.click{cursor:pointer}
+.list>.item.click:hover{background:#FFFBEF}
+.item .chev{font-size:1.6rem;color:var(--muted);line-height:1;padding:0 4px}

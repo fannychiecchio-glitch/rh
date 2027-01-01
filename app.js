@@ -49,8 +49,8 @@ const MAIL_KINDS = {
   warning: ['Nouvel avertissement à lire', 'emp'], leave_answer: ['Réponse à une demande de vacances', 'emp'], contract: ['Contrat de travail à signer', 'emp'],
   message_reply: ['Réponse à un message', 'emp'], news: ['Nouvelle publiée (quand tu coches l’envoi)', 'emp'],
   eval_launch: ['Auto-évaluation annuelle à remplir', 'emp'], eval_remind: ['Rappel d’auto-évaluation', 'emp'], recog: ['Anniversaire de service souligné', 'emp'], onb_remind: ['Rappel de la liste d’accueil', 'emp'],
-  sched_pub: ['Horaire de la semaine publié', 'emp'], unavail_answer: ['Réponse à une non-disponibilité', 'emp'], team_msg: ['Message de la direction à l’équipe (quand tu coches l’envoi)', 'emp'],
-  unavail_request: ['Nouvelle demande de non-disponibilité', 'adm'],
+  sched_pub: ['Horaire de la semaine publié', 'emp'], unavail_answer: ['Réponse à une non-disponibilité', 'emp'], team_msg: ['Message de la direction à l’équipe (quand tu coches l’envoi)', 'emp'], shift_offer: ['Quart disponible (aux collègues libres)', 'emp'], shift_decision: ['Remplacement approuvé', 'emp'],
+  unavail_request: ['Nouvelle demande de non-disponibilité', 'adm'], shift_accepted: ['Remplacement à approuver', 'adm'],
   leave_request: ['Nouvelle demande de vacances', 'adm'], accident: ['Accident déclaré par un employé', 'adm'], eval_done: ['Auto-évaluation remise', 'adm'], message_new: ['Nouveau message d’un employé', 'adm'], contract_signed: ['Contrat signé par un employé', 'adm'],
 };
 // Avis par courriel : le site dit seulement quel événement est arrivé; la fonction « notify » vérifie les droits et choisit le destinataire.
